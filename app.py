@@ -3,10 +3,13 @@ import pandas as pd
 import plotly.graph_objects as go
 import numpy as np
 from weather import geocode, grid, forecast
+from heatmap import raster
+import folium
+from streamlit_folium import st_folium
 
 st.set_page_config(page_title='Weather Explorer',page_icon='🌦️',layout='wide')
 st.title('Weather Explorer')
-st.caption('v0.1 · Open-Meteo · Global forecast dashboard')
+st.caption('v0.2 · Open-Meteo · Global forecast dashboard')
 @st.cache_data(ttl=86400)
 def search(q): return geocode(q)
 @st.cache_data(ttl=1800,show_spinner=False)
@@ -30,27 +33,60 @@ radius=b.select_slider('Map half-width (km)',[25,50,100,250,500],value=100)
 units=c.radio('Units',['Metric','Imperial'],horizontal=True)
 model=st.selectbox('Forecast model',['best_match','ecmwf_ifs025','gfs_seamless'],format_func=lambda x:{'best_match':'Automatic (provider selection)','ecmwf_ifs025':'ECMWF IFS','gfs_seamless':'GFS'}[x])
 lat,lon=p['latitude'],p['longitude']
-start=pd.Timestamp.now(tz='UTC').floor('h')
-points=grid(lat,lon,radius)
+key=(lat,lon,radius,days,model)
+if st.session_state.get('region_key') != key:
+    st.session_state.region_key=key
+    st.session_state.graph_point=(lat,lon)
+    st.session_state.last_click=None
+    st.session_state.start=pd.Timestamp.now(tz='UTC').floor('h').isoformat()
+start=pd.Timestamp(st.session_state.start)
+if pd.Timestamp.now(tz='UTC').floor('h') > start:
+    start=pd.Timestamp.now(tz='UTC').floor('h')
+    st.session_state.start=start.isoformat()
+n=min(11,max(5,2*int(radius/25)+1))
+points=grid(lat,lon,radius,n)
+# Unwrap longitudes around the map center for antimeridian regions.
+xs=np.array([lon+((x[1]-lon+180)%360-180) for x in points[:n]])
+ys=np.array([points[i*n][0] for i in range(n)])
 try:
-    with st.spinner('Retrieving regional and point forecasts…'):
-        frames=load(tuple([(lat,lon)]+points),days,model,start.isoformat())
+    with st.spinner('Retrieving regional forecasts…'):
+        frames=load(tuple(points),days,model,start.isoformat())
 except Exception as e: st.error(f'Forecast unavailable: {e}'); st.stop()
-df=frames[0].copy(); imperial=units=='Imperial'; pc=1/25.4 if imperial else 1; wc=.621371 if imperial else 1
+imperial=units=='Imperial'; pc=1/25.4 if imperial else 1; wc=.621371 if imperial else 1
 pu='in' if imperial else 'mm'; tu='°F' if imperial else '°C'; wu='mph' if imperial else 'km/h'
+st.subheader('Accumulated precipitation map')
+opacity=st.slider('Heatmap opacity',0.0,1.0,0.65,0.05)
+totals=np.array([f.cumulative.iloc[-1]*pc for f in frames]).reshape(n,n)
+image,vmax=raster(ys,xs,totals)
+m=folium.Map(location=[lat,lon],tiles='OpenStreetMap',control_scale=True)
+bounds=[[float(ys[0]),float(xs[0])],[float(ys[-1]),float(xs[-1])]]
+m.fit_bounds(bounds)
+folium.raster_layers.ImageOverlay(image=image,bounds=bounds,opacity=opacity,mercator_project=True,interactive=False).add_to(m)
+glat,glon=st.session_state.graph_point
+folium.CircleMarker([glat,lon+((glon-lon+180)%360-180)],radius=6,color='white',weight=2,fill=True,fill_color='red',fill_opacity=1).add_to(m)
+result=st_folium(m,height=420,use_container_width=True,key='map_'+str(key),returned_objects=['last_clicked'])
+click=result.get('last_clicked') if result else None
+if click and click!=st.session_state.last_click:
+    st.session_state.last_click=click
+    st.session_state.graph_point=(float(click['lat']),float((click['lng']+180)%360-180))
+    st.rerun()
+colors=['#440154','#3b528b','#21918c','#5ec962','#fde725']
+st.markdown(f'<div style="height:12px;background:linear-gradient(to right,{",".join(colors)});border-radius:4px"></div><div style="display:flex;justify-content:space-between;font-size:13px"><span>0 {pu}</span><span>{vmax/2:.1f} {pu}</span><span>{vmax:.1f} {pu}</span></div>',unsafe_allow_html=True)
+st.caption(f'{n} × {n} forecast samples; bilinear interpolation for display, not native model resolution. Tap map to update graphs. Map © OpenStreetMap contributors.')
+if st.button('Reset graph location'):
+    st.session_state.graph_point=(lat,lon)
+    st.rerun()
+glat,glon=st.session_state.graph_point
+st.caption(f'Graph location: {glat:.4f}, {glon:.4f}')
+try:
+    with st.spinner('Retrieving selected point forecast…'):
+        df=load(((glat,glon),),days,model,start.isoformat())[0].copy()
+except Exception as e: st.error(f'Point forecast unavailable: {e}'); st.stop()
 df['temperature']=df.temperature_2m*1.8+32 if imperial else df.temperature_2m
 m1,m2,m3=st.columns(3)
 m1.metric('Total precipitation',f'{df.cumulative.iloc[-1]*pc:.1f} {pu}')
 m2.metric('Temperature range',f'{df.temperature.min():.0f} to {df.temperature.max():.0f} {tu}')
 m3.metric('Peak gust',f'{df.wind_gusts_10m.max()*wc:.0f} {wu}')
-st.subheader('Accumulated precipitation map')
-# Render individual sampled grid cells, not a kernel density map of rainfall events.
-fig=go.Figure(); totals=[f.cumulative.iloc[-1]*pc for f in frames[1:]]
-fig.add_trace(go.Scattermap(lat=[x[0] for x in points],lon=[x[1] for x in points],mode='markers',marker=dict(size=24,color=totals,colorscale='Viridis',cmin=0,cmax=max(max(totals),.01),showscale=True,colorbar=dict(title=pu),opacity=.85),text=[f'{v:.2f} {pu}' for v in totals],hovertemplate='%{text}<extra></extra>',name='Sampled precipitation'))
-fig.add_trace(go.Scattermap(lat=[lat],lon=[lon],mode='markers',marker=dict(size=11,color='red'),name='Selected location'))
-fig.update_layout(map=dict(style='open-street-map',center=dict(lat=lat,lon=lon),zoom=max(1, min(11, 8-np.log2(radius/25)))),height=460,margin=dict(l=0,r=0,t=0,b=0),showlegend=False)
-st.plotly_chart(fig,use_container_width=True)
-st.caption('Regional color-coded samples (7 × 7); not a continuous native-resolution raster. Red marker = graph location. Map © OpenStreetMap contributors.')
 def chart(title, series, unit, zero=False):
     fig=go.Figure()
     for name,values,color,dash in series:

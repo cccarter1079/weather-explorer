@@ -29,9 +29,11 @@ def grid(lat, lon, radius, n=7):
     return [(float(y),float((x+180)%360-180)) for y in ys for x in xs]
 
 def forecast(points, days, model='best_match', start=None):
+    if len(points)>49:
+        return [f for i in range(0,len(points),49) for f in forecast(points[i:i+49],days,model,start)]
     start=pd.Timestamp.now(tz='UTC').floor('h') if start is None else pd.Timestamp(start)
     end=start+pd.Timedelta(hours=24*days)
-    params={'latitude':','.join(str(p[0]) for p in points),'longitude':','.join(str(p[1]) for p in points),'hourly':FIELDS,'timezone':'GMT','forecast_days':min(16,days+1),'models':model,'wind_speed_unit':'kmh','temperature_unit':'celsius','precipitation_unit':'mm'}
+    params={'latitude':','.join(f'{p[0]:.5f}' for p in points),'longitude':','.join(f'{p[1]:.5f}' for p in points),'hourly':FIELDS,'timezone':'GMT','forecast_days':min(16,days+1),'models':model,'wind_speed_unit':'kmh','temperature_unit':'celsius','precipitation_unit':'mm'}
     result=get_json('https://api.open-meteo.com/v1/forecast',params)
     if isinstance(result,dict): result=[result]
     if len(result)!=len(points): raise ValueError('Unexpected number of forecast locations')
