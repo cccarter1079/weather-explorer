@@ -9,11 +9,11 @@ from streamlit_folium import st_folium
 
 st.set_page_config(page_title='Weather Explorer',page_icon='🌦️',layout='wide')
 st.title('Weather Explorer')
-st.caption('v0.2 · Open-Meteo · Global forecast dashboard')
+st.caption('v0.3 · Open-Meteo · Global forecast dashboard')
 @st.cache_data(ttl=86400)
 def search(q): return geocode(q)
 @st.cache_data(ttl=1800,show_spinner=False)
-def load(points,days,model,start): return forecast(points,days,model,start)
+def load(points,days,model,start,elevation=None): return forecast(points,days,model,start,elevation)
 with st.form('search'):
     query=st.text_input('Location or latitude, longitude','Niseko, Japan')
     submitted=st.form_submit_button('Find location')
@@ -55,32 +55,52 @@ except Exception as e: st.error(f'Forecast unavailable: {e}'); st.stop()
 imperial=units=='Imperial'; pc=1/25.4 if imperial else 1; wc=.621371 if imperial else 1
 pu='in' if imperial else 'mm'; tu='°F' if imperial else '°C'; wu='mph' if imperial else 'km/h'
 st.subheader('Accumulated precipitation map')
+layer=st.radio('Map layer',['Total precipitation','Rainfall','Snowfall'],horizontal=True)
+basemap=st.selectbox('Basemap',['Street (local names)','Light (Latin labels where available)','Topographic'])
 opacity=st.slider('Heatmap opacity',0.0,1.0,0.65,0.05)
-totals=np.array([f.cumulative.iloc[-1]*pc for f in frames]).reshape(n,n)
+sc=1/2.54 if imperial else 1
+su='in' if imperial else 'cm'
+map_unit=su if layer=='Snowfall' else pu
+field={'Total precipitation':'precipitation','Rainfall':'rain_total','Snowfall':'snowfall'}[layer]
+scale=sc if layer=='Snowfall' else pc
+totals=np.array([f[field].sum(min_count=len(f))*scale for f in frames]).reshape(n,n)
+if not np.isfinite(totals).all():
+    st.warning(f'{layer} unavailable for this model; showing total precipitation instead.')
+    totals=np.array([f.cumulative.iloc[-1]*pc for f in frames]).reshape(n,n)
+    map_unit=pu
+    layer='Total precipitation'
+st.caption(f'Map: {layer} · terrain-default elevations')
 image,vmax=raster(ys,xs,totals)
-m=folium.Map(location=[lat,lon],tiles='OpenStreetMap',control_scale=True)
+m=folium.Map(location=[lat,lon],tiles=None,control_scale=True,zoom_snap=0.25)
+if basemap=='Topographic':
+    folium.TileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',attr='© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)',max_zoom=17).add_to(m)
+else:
+    folium.TileLayer('CartoDB positron' if basemap.startswith('Light') else 'OpenStreetMap').add_to(m)
 bounds=[[float(ys[0]),float(xs[0])],[float(ys[-1]),float(xs[-1])]]
-m.fit_bounds(bounds)
+m.fit_bounds(bounds,padding=(4,4))
 folium.raster_layers.ImageOverlay(image=image,bounds=bounds,opacity=opacity,mercator_project=True,interactive=False).add_to(m)
 glat,glon=st.session_state.graph_point
 folium.CircleMarker([glat,lon+((glon-lon+180)%360-180)],radius=6,color='white',weight=2,fill=True,fill_color='red',fill_opacity=1).add_to(m)
-result=st_folium(m,height=420,use_container_width=True,key='map_'+str(key),returned_objects=['last_clicked'])
+result=st_folium(m,height=420,use_container_width=True,key='map_'+str((key,basemap)),returned_objects=['last_clicked'])
 click=result.get('last_clicked') if result else None
 if click and click!=st.session_state.last_click:
     st.session_state.last_click=click
     st.session_state.graph_point=(float(click['lat']),float((click['lng']+180)%360-180))
     st.rerun()
 colors=['#440154','#3b528b','#21918c','#5ec962','#fde725']
-st.markdown(f'<div style="height:12px;background:linear-gradient(to right,{",".join(colors)});border-radius:4px"></div><div style="display:flex;justify-content:space-between;font-size:13px"><span>0 {pu}</span><span>{vmax/2:.1f} {pu}</span><span>{vmax:.1f} {pu}</span></div>',unsafe_allow_html=True)
+st.markdown(f'<div style="height:12px;background:linear-gradient(to right,{",".join(colors)});border-radius:4px"></div><div style="display:flex;justify-content:space-between;font-size:13px"><span>0 {map_unit}</span><span>{vmax/2:.1f} {map_unit}</span><span>{vmax:.1f} {map_unit}</span></div>',unsafe_allow_html=True)
 st.caption(f'{n} × {n} forecast samples; bilinear interpolation for display, not native model resolution. Tap map to update graphs. Map © OpenStreetMap contributors.')
 if st.button('Reset graph location'):
     st.session_state.graph_point=(lat,lon)
     st.rerun()
 glat,glon=st.session_state.graph_point
 st.caption(f'Graph location: {glat:.4f}, {glon:.4f}')
+custom=st.checkbox('Specify graph forecast elevation')
+elev=st.number_input('Elevation (m above sea level)',min_value=-400,max_value=9000,value=1500,step=100) if custom else None
+st.caption('Elevation override applies to point graphs only, not the regional map. Model downscaling is not a summit-specific forecast.')
 try:
     with st.spinner('Retrieving selected point forecast…'):
-        df=load(((glat,glon),),days,model,start.isoformat())[0].copy()
+        df=load(((glat,glon),),days,model,start.isoformat(),elev)[0].copy()
 except Exception as e: st.error(f'Point forecast unavailable: {e}'); st.stop()
 df['temperature']=df.temperature_2m*1.8+32 if imperial else df.temperature_2m
 m1,m2,m3=st.columns(3)
@@ -98,5 +118,12 @@ def chart(title, series, unit, zero=False):
 chart('Cumulative precipitation',[('Precipitation',df.cumulative*pc,'#3182bd','solid')],pu,True)
 chart('Temperature',[('Temperature',df.temperature,'#d97732','solid')],tu)
 chart('Wind speed and gusts',[('Sustained',df.wind_speed_10m*wc,'#168c81','solid'),('Gusts',df.wind_gusts_10m*wc,'#168c81','dash')],wu)
+if df.snowfall.notna().all():
+    chart('Cumulative snowfall',[('Snowfall',df.cumulative_snow*sc,'#579bc4','solid')],su,True)
+else: st.info('Snowfall unavailable for selected model.')
+if df.freezing_level_height.notna().any():
+    chart('Freezing level',[('Freezing level',df.freezing_level_height*(3.28084 if imperial else 1),'#7955a3','solid')],'ft' if imperial else 'm')
+else: st.info('Freezing level unavailable for selected model.')
+st.caption('Snowfall is provider-estimated fresh snow depth, not settled snowpack. Freezing level is atmospheric height above sea level, not snow line.')
 st.caption(f'Forecast window: {start:%Y-%m-%d %H:%M} UTC to {start+pd.Timedelta(days=days):%Y-%m-%d %H:%M} UTC. Provider model initialization time is not exposed here. Precipitation is liquid equivalent; wind at 10 m, temperature at 2 m. Not a substitute for official warnings.')
 st.markdown('Weather data: [Open-Meteo](https://open-meteo.com/)')

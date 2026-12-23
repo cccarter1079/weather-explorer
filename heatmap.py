@@ -12,4 +12,4 @@ def raster(ys,xs,values,size=240):
     vmax=max(float(values.max()),0.01)
     palette=np.array([[68,1,84],[59,82,139],[33,145,140],[94,201,98],[253,231,37]])/255
     rgb=np.stack([np.interp(np.clip(z/vmax,0,1),np.linspace(0,1,5),palette[:,i]) for i in range(3)],axis=-1)
-    return np.concatenate([rgb,np.ones((*z.shape,1))],axis=-1),vmax
+    return np.concatenate([rgb,np.clip(z/vmax*8,0,1)[...,None]],axis=-1),vmax

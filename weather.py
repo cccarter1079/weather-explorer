@@ -3,7 +3,8 @@ import requests
 import numpy as np
 import pandas as pd
 
-FIELDS = 'precipitation,temperature_2m,wind_speed_10m,wind_gusts_10m'
+CORE = 'precipitation,temperature_2m,wind_speed_10m,wind_gusts_10m'
+FIELDS = CORE + ',rain,showers,snowfall,freezing_level_height'
 
 def get_json(url, params):
     r = requests.get(url, params=params, timeout=60)
@@ -28,12 +29,13 @@ def grid(lat, lon, radius, n=7):
     xs=np.linspace(lon-dx,lon+dx,n)
     return [(float(y),float((x+180)%360-180)) for y in ys for x in xs]
 
-def forecast(points, days, model='best_match', start=None):
+def forecast(points, days, model='best_match', start=None, elevation=None):
     if len(points)>49:
-        return [f for i in range(0,len(points),49) for f in forecast(points[i:i+49],days,model,start)]
+        return [f for i in range(0,len(points),49) for f in forecast(points[i:i+49],days,model,start,elevation)]
     start=pd.Timestamp.now(tz='UTC').floor('h') if start is None else pd.Timestamp(start)
     end=start+pd.Timedelta(hours=24*days)
     params={'latitude':','.join(f'{p[0]:.5f}' for p in points),'longitude':','.join(f'{p[1]:.5f}' for p in points),'hourly':FIELDS,'timezone':'GMT','forecast_days':min(16,days+1),'models':model,'wind_speed_unit':'kmh','temperature_unit':'celsius','precipitation_unit':'mm'}
+    if elevation is not None: params['elevation']=elevation
     result=get_json('https://api.open-meteo.com/v1/forecast',params)
     if isinstance(result,dict): result=[result]
     if len(result)!=len(points): raise ValueError('Unexpected number of forecast locations')
@@ -42,8 +44,12 @@ def forecast(points, days, model='best_match', start=None):
         df=pd.DataFrame(item['hourly']); df['time']=pd.to_datetime(df['time'],utc=True)
         # Hourly precipitation is the preceding-hour sum; exclude the starting timestamp.
         df=df[(df.time>start)&(df.time<=end)].copy()
-        if len(df)!=24*days or df[list(FIELDS.split(','))].isna().any().any():
+        if len(df)!=24*days or df[list(CORE.split(','))].isna().any().any():
             raise ValueError('Provider returned incomplete forecast; try another model or shorter duration.')
+        for field in FIELDS.split(','):
+            if field not in df: df[field]=np.nan
+        df['rain_total']=df.rain+df.showers
+        df['cumulative_snow']=df.snowfall.cumsum(skipna=False)
         df['cumulative']=df.precipitation.cumsum()
         frames.append(df)
     return frames
