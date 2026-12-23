@@ -1,0 +1,47 @@
+"""Open-Meteo adapter. All internal values use SI weather units and UTC."""
+import requests
+import numpy as np
+import pandas as pd
+
+FIELDS = 'precipitation,temperature_2m,wind_speed_10m,wind_gusts_10m'
+
+def get_json(url, params):
+    r = requests.get(url, params=params, timeout=60)
+    r.raise_for_status()
+    return r.json()
+
+def geocode(query):
+    try:
+        lat, lon = map(float, query.split(','))
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError('Coordinates outside valid range')
+        return [{'name': f'{lat:.4f}, {lon:.4f}', 'latitude':lat,'longitude':lon}]
+    except ValueError:
+        pass
+    return get_json('https://geocoding-api.open-meteo.com/v1/search', {'name':query,'count':8,'language':'en','format':'json'}).get('results',[])
+
+def grid(lat, lon, radius, n=7):
+    # Square sampling extent, with radius interpreted as half-width in km.
+    dy=radius/111.2
+    dx=radius/(111.2*max(0.05,np.cos(np.radians(lat))))
+    ys=np.linspace(max(-89.9,lat-dy),min(89.9,lat+dy),n)
+    xs=np.linspace(lon-dx,lon+dx,n)
+    return [(float(y),float((x+180)%360-180)) for y in ys for x in xs]
+
+def forecast(points, days, model='best_match', start=None):
+    start=pd.Timestamp.now(tz='UTC').floor('h') if start is None else pd.Timestamp(start)
+    end=start+pd.Timedelta(hours=24*days)
+    params={'latitude':','.join(str(p[0]) for p in points),'longitude':','.join(str(p[1]) for p in points),'hourly':FIELDS,'timezone':'GMT','forecast_days':min(16,days+1),'models':model,'wind_speed_unit':'kmh','temperature_unit':'celsius','precipitation_unit':'mm'}
+    result=get_json('https://api.open-meteo.com/v1/forecast',params)
+    if isinstance(result,dict): result=[result]
+    if len(result)!=len(points): raise ValueError('Unexpected number of forecast locations')
+    frames=[]
+    for item in result:
+        df=pd.DataFrame(item['hourly']); df['time']=pd.to_datetime(df['time'],utc=True)
+        # Hourly precipitation is the preceding-hour sum; exclude the starting timestamp.
+        df=df[(df.time>start)&(df.time<=end)].copy()
+        if len(df)!=24*days or df[list(FIELDS.split(','))].isna().any().any():
+            raise ValueError('Provider returned incomplete forecast; try another model or shorter duration.')
+        df['cumulative']=df.precipitation.cumsum()
+        frames.append(df)
+    return frames
