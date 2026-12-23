@@ -9,11 +9,11 @@ from streamlit_folium import st_folium
 
 st.set_page_config(page_title='Weather Explorer',page_icon='🌦️',layout='wide')
 st.title('Weather Explorer')
-st.caption('v0.3 · Open-Meteo · Global forecast dashboard')
+st.caption('v0.3.1 · Open-Meteo · Global forecast dashboard')
 @st.cache_data(ttl=86400)
 def search(q): return geocode(q)
-@st.cache_data(ttl=1800,show_spinner=False)
-def load(points,days,model,start,elevation=None): return forecast(points,days,model,start,elevation)
+@st.cache_data(ttl=3600,show_spinner=False)
+def load(points,days,model,start,elevation=None,regional=False): return forecast(points,days,model,start,elevation,regional)
 with st.form('search'):
     query=st.text_input('Location or latitude, longitude','Niseko, Japan')
     submitted=st.form_submit_button('Find location')
@@ -43,14 +43,14 @@ start=pd.Timestamp(st.session_state.start)
 if pd.Timestamp.now(tz='UTC').floor('h') > start:
     start=pd.Timestamp.now(tz='UTC').floor('h')
     st.session_state.start=start.isoformat()
-n=min(11,max(5,2*int(radius/25)+1))
+n=5 if radius<=100 else 7
 points=grid(lat,lon,radius,n)
 # Unwrap longitudes around the map center for antimeridian regions.
 xs=np.array([lon+((x[1]-lon+180)%360-180) for x in points[:n]])
 ys=np.array([points[i*n][0] for i in range(n)])
 try:
     with st.spinner('Retrieving regional forecasts…'):
-        frames=load(tuple(points),days,model,start.isoformat())
+        frames=load(tuple(points),days,model,start.isoformat(),regional=True)
 except Exception as e: st.error(f'Forecast unavailable: {e}'); st.stop()
 imperial=units=='Imperial'; pc=1/25.4 if imperial else 1; wc=.621371 if imperial else 1
 pu='in' if imperial else 'mm'; tu='°F' if imperial else '°C'; wu='mph' if imperial else 'km/h'
