@@ -4,12 +4,13 @@ import plotly.graph_objects as go
 import numpy as np
 from weather import geocode, grid, forecast
 from heatmap import raster
+from ensemble import fetch as fetch_ensemble, MODELS as ENSEMBLE_MODELS
 import folium
 from streamlit_folium import st_folium
 
 st.set_page_config(page_title='Weather Explorer',page_icon='🌦️',layout='wide')
 st.title('Weather Explorer')
-st.caption('v0.3.1 · Open-Meteo · Global forecast dashboard')
+st.caption('v0.4 · Open-Meteo · Global forecast dashboard')
 @st.cache_data(ttl=86400)
 def search(q): return geocode(q)
 @st.cache_data(ttl=3600,show_spinner=False)
@@ -107,23 +108,65 @@ m1,m2,m3=st.columns(3)
 m1.metric('Total precipitation',f'{df.cumulative.iloc[-1]*pc:.1f} {pu}')
 m2.metric('Temperature range',f'{df.temperature.min():.0f} to {df.temperature.max():.0f} {tu}')
 m3.metric('Peak gust',f'{df.wind_gusts_10m.max()*wc:.0f} {wu}')
-def chart(title, series, unit, zero=False):
+@st.cache_data(ttl=3600,show_spinner=False)
+def load_ensemble(lat,lon,days,model,start,elevation):
+    return fetch_ensemble(lat,lon,days,model,start,elevation)
+st.subheader('Forecast uncertainty')
+ens_model=st.selectbox('Ensemble model',list(ENSEMBLE_MODELS))
+show_ens=st.checkbox('Show ensemble uncertainty (additional API usage)',value=False)
+ens={}
+if show_ens:
+    ek=(glat,glon,days,ens_model,start.isoformat(),elev)
+    if st.session_state.get('ensemble_failed')==ek and not st.button('Retry ensemble request'):
+        st.info('Ensemble request previously failed. Regular forecasts remain available.')
+    else:
+        try:
+            with st.spinner('Retrieving point ensemble…'):
+                ens=load_ensemble(*ek)
+            st.session_state.pop('ensemble_failed',None)
+            if not ens: st.info('No complete ensemble series available for this forecast window.')
+        except Exception:
+            st.session_state.ensemble_failed=ek
+            st.warning('Ensemble unavailable or rate-limited. Regular forecasts remain available.')
+    st.caption(f'{ens_model}: central 50% and 80% of complete member trajectories; not calibrated confidence intervals. Ensemble and deterministic models may differ.')
+
+def bands(fig,field,scale=1,offset=0,zero=False):
+    if field not in ens: return
+    e=ens[field]; q=e['q']*scale+offset; t=e['time']
+    if zero: t=t.insert(0,start); q=np.column_stack([np.zeros(5),q])
+    for lo,hi,alpha,label in [(0,4,.13,'10–90%'),(1,3,.24,'25–75%')]:
+        fig.add_trace(go.Scatter(x=t,y=q[lo],mode='lines',line=dict(width=0),showlegend=False,hoverinfo='skip'))
+        fig.add_trace(go.Scatter(x=t,y=q[hi],mode='lines',line=dict(width=0),fill='tonexty',fillcolor=f'rgba(49,130,189,{alpha})',name=label,hoverinfo='skip'))
+    fig.add_trace(go.Scatter(x=t,y=q[2],name=f'Ensemble median (n={e["count"]})',line=dict(color='#225b9c',width=2)))
+def chart(title, series, unit, zero=False, field=None, scale=1, offset=0):
     fig=go.Figure()
+    if field: bands(fig,field,scale,offset,zero)
+    if show_ens and field not in ens: st.caption(f"{title}: ensemble range unavailable for full window.")
     for name,values,color,dash in series:
         times=df.time; vals=values
         if zero: times=pd.concat([pd.Series([start]),times],ignore_index=True); vals=np.r_[0,values]
         fig.add_trace(go.Scatter(x=times,y=vals,name=name,line=dict(color=color,dash=dash),hovertemplate='%{y:.2f} '+unit+'<extra>%{fullData.name}</extra>'))
     fig.update_layout(height=270,margin=dict(l=10,r=10,t=10,b=10),yaxis_title=unit,xaxis_title='Time (UTC)',hovermode='x unified',legend=dict(orientation='h'))
     st.subheader(title); st.plotly_chart(fig,use_container_width=True)
-chart('Cumulative precipitation',[('Precipitation',df.cumulative*pc,'#3182bd','solid')],pu,True)
-chart('Temperature',[('Temperature',df.temperature,'#d97732','solid')],tu)
-chart('Wind speed and gusts',[('Sustained',df.wind_speed_10m*wc,'#168c81','solid'),('Gusts',df.wind_gusts_10m*wc,'#168c81','dash')],wu)
+chart('Cumulative precipitation',[('Precipitation',df.cumulative*pc,'#3182bd','solid')],pu,True,field="precipitation",scale=pc)
+chart('Temperature',[('Temperature',df.temperature,'#d97732','solid')],tu,field="temperature_2m",scale=1.8 if imperial else 1,offset=32 if imperial else 0)
+chart('Wind speed and gusts',[('Sustained',df.wind_speed_10m*wc,'#168c81','solid'),('Gusts',df.wind_gusts_10m*wc,'#168c81','dash')],wu,field="wind_speed_10m",scale=wc)
 if df.snowfall.notna().all():
-    chart('Cumulative snowfall',[('Snowfall',df.cumulative_snow*sc,'#579bc4','solid')],su,True)
+    chart('Cumulative snowfall',[('Snowfall',df.cumulative_snow*sc,'#579bc4','solid')],su,True,field="snowfall",scale=sc)
 else: st.info('Snowfall unavailable for selected model.')
 if df.freezing_level_height.notna().any():
-    chart('Freezing level',[('Freezing level',df.freezing_level_height*(3.28084 if imperial else 1),'#7955a3','solid')],'ft' if imperial else 'm')
+    chart('Freezing level',[('Freezing level',df.freezing_level_height*(3.28084 if imperial else 1),'#7955a3','solid')],'ft' if imperial else 'm',field='freezing_level_height',scale=3.28084 if imperial else 1)
 else: st.info('Freezing level unavailable for selected model.')
+if ens:
+    st.subheader('Ensemble event probabilities')
+    for field,label,threshold,scale,unit,reduce in [('snowfall','Total snowfall',12 if imperial else 30,sc,su,'last'),('wind_gusts_10m','Peak gust',40 if imperial else 65,wc,wu,'max'),('precipitation','Total precipitation',1 if imperial else 25,pc,pu,'last')]:
+        if field not in ens: continue
+        a=ens[field]['members']*scale
+        v=a[:,-1] if reduce=='last' else a.max(axis=1)
+        cutoff=st.number_input(f'{label} threshold ({unit})',min_value=0.0,value=float(threshold),key='threshold_'+field+'_'+units)
+        hits=int((v>cutoff).sum())
+        st.write(f'{label} above {cutoff:g} {unit}: **{hits/len(v):.0%}** ({hits}/{len(v)} members)')
+    st.caption('Probabilities are raw ensemble member fractions, not calibrated probabilities.')
 st.caption('Snowfall is provider-estimated fresh snow depth, not settled snowpack. Freezing level is atmospheric height above sea level, not snow line.')
 st.caption(f'Forecast window: {start:%Y-%m-%d %H:%M} UTC to {start+pd.Timedelta(days=days):%Y-%m-%d %H:%M} UTC. Provider model initialization time is not exposed here. Precipitation is liquid equivalent; wind at 10 m, temperature at 2 m. Not a substitute for official warnings.')
 st.markdown('Weather data: [Open-Meteo](https://open-meteo.com/)')

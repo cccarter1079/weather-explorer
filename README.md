@@ -6,3 +6,6 @@ New: continuous bilinear precipitation raster, adjustable opacity, adaptive 5–
 
 ## v0.3
 Selectable total precipitation, rainfall (rain + showers), and snowfall layers; cumulative snowfall and freezing-level charts; optional point elevation in meters; street, light and topographic basemaps; transparent zero precipitation. Elevation override affects point graphs only. Optional fields may be missing for some models; missing values are not treated as zero. Snowfall is estimated fresh snow depth. Live API and browser testing remain necessary.
+
+## v0.4
+Optional point-only ensemble forecasts (ECMWF IFS or NOAA GEFS). Enable uncertainty after loading the regular forecast. Bands use complete member trajectories over the selected window; accumulation precedes percentile calculation. Wind bands represent sustained wind only. Event probabilities are uncalibrated member fractions. Missing ensemble fields or failed requests leave deterministic graphs intact. Ensemble data are cached for one hour. API compatibility and browser behavior require deployment testing.

@@ -1,0 +1,30 @@
+"""Point-only ensemble forecasts; never substitute missing members with zeros."""
+import re
+import numpy as np
+import pandas as pd
+from weather import get_json
+FIELDS = ['precipitation','temperature_2m','wind_speed_10m','wind_gusts_10m','snowfall','freezing_level_height']
+MODELS = {'ECMWF IFS ensemble':'ecmwf_ifs025_ensemble','NOAA GEFS':'ncep_gefs_seamless'}
+
+def summarize(hourly,start,days):
+    times=pd.DatetimeIndex(pd.to_datetime(hourly['time'],utc=True))
+    expected=pd.date_range(pd.Timestamp(start)+pd.Timedelta(hours=1),periods=24*days,freq='h')
+    out={}
+    for field in FIELDS:
+        keys=[k for k in hourly if re.fullmatch(re.escape(field)+r'_member\d+',k)]
+        if field in hourly and not any(re.fullmatch(re.escape(field)+r'_member0+',k) for k in keys): keys.append(field)
+        members=[]
+        for k in keys:
+            v=pd.Series(hourly[k],index=times,dtype=float).reindex(expected).to_numpy()
+            if np.isfinite(v).all(): members.append(v)
+        if len(members)<10: continue
+        a=np.array(members)
+        if field in ('precipitation','snowfall'): a=np.cumsum(a,axis=1)
+        out[field]={'time':expected,'q':np.percentile(a,[10,25,50,75,90],axis=0),'count':len(a),'members':a}
+    return out
+
+def fetch(lat,lon,days,model,start,elevation=None):
+    params=dict(latitude=lat,longitude=lon,models=MODELS[model],hourly=','.join(FIELDS),timezone='GMT',forecast_days=days+1,temporal_resolution='hourly',wind_speed_unit='kmh',temperature_unit='celsius',precipitation_unit='mm')
+    if elevation is not None: params['elevation']=elevation
+    result=get_json('https://ensemble-api.open-meteo.com/v1/ensemble',params)
+    return summarize(result['hourly'],start,days)
