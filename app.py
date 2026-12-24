@@ -10,7 +10,7 @@ from streamlit_folium import st_folium
 
 st.set_page_config(page_title='Weather Explorer',page_icon='🌦️',layout='wide')
 st.title('Weather Explorer')
-st.caption('v0.4 · Open-Meteo · Global forecast dashboard')
+st.caption('v0.4.1 · Open-Meteo · Global forecast dashboard')
 @st.cache_data(ttl=86400)
 def search(q): return geocode(q)
 @st.cache_data(ttl=3600,show_spinner=False)
@@ -55,6 +55,12 @@ try:
 except Exception as e: st.error(f'Forecast unavailable: {e}'); st.stop()
 imperial=units=='Imperial'; pc=1/25.4 if imperial else 1; wc=.621371 if imperial else 1
 pu='in' if imperial else 'mm'; tu='°F' if imperial else '°C'; wu='mph' if imperial else 'km/h'
+locked=st.toggle('Scroll mode — lock maps and graphs',value=True)
+st.caption('Turn off scroll mode to interact with the map and charts.')
+st.markdown('Jump to: [Map](#map-section) · [Precipitation](#precipitation-section) · [Temperature](#temperature-section) · [Wind](#wind-section) · [Snowfall](#snow-section) · [Daily snow](#daily-section) · [Freezing level](#freezing-section)')
+def anchor(name):
+    st.markdown(f'<div id="{name}-section"></div>',unsafe_allow_html=True)
+anchor('map')
 st.subheader('Accumulated precipitation map')
 layer=st.radio('Map layer',['Total precipitation','Rainfall','Snowfall'],horizontal=True)
 basemap=st.selectbox('Basemap',['Street (local names)','Light (Latin labels where available)','Topographic'])
@@ -72,7 +78,7 @@ if not np.isfinite(totals).all():
     layer='Total precipitation'
 st.caption(f'Map: {layer} · terrain-default elevations')
 image,vmax=raster(ys,xs,totals)
-m=folium.Map(location=[lat,lon],tiles=None,control_scale=True,zoom_snap=0.25)
+m=folium.Map(location=[lat,lon],tiles=None,control_scale=True,zoom_snap=0.25, dragging=not locked, touch_zoom=not locked, scroll_wheel_zoom=False, double_click_zoom=not locked, box_zoom=not locked, keyboard=not locked, zoom_control=not locked)
 if basemap=='Topographic':
     folium.TileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',attr='© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)',max_zoom=17).add_to(m)
 else:
@@ -82,7 +88,14 @@ m.fit_bounds(bounds,padding=(4,4))
 folium.raster_layers.ImageOverlay(image=image,bounds=bounds,opacity=opacity,mercator_project=True,interactive=False).add_to(m)
 glat,glon=st.session_state.graph_point
 folium.CircleMarker([glat,lon+((glon-lon+180)%360-180)],radius=6,color='white',weight=2,fill=True,fill_color='red',fill_opacity=1).add_to(m)
-result=st_folium(m,height=420,use_container_width=True,key='map_'+str((key,basemap)),returned_objects=['last_clicked'])
+if locked:
+    # A static iframe still displays tiles, but cannot capture touch gestures.
+    import streamlit.components.v1 as components
+    html=m.get_root().render().replace('</head>', '<style>html,body{pointer-events:none;touch-action:pan-y}</style></head>')
+    components.html(html,height=420,scrolling=False)
+    result=None
+else:
+    result=st_folium(m,height=420,use_container_width=True,key='map_'+str((key,basemap)),returned_objects=['last_clicked'])
 click=result.get('last_clicked') if result else None
 if click and click!=st.session_state.last_click:
     st.session_state.last_click=click
@@ -90,7 +103,7 @@ if click and click!=st.session_state.last_click:
     st.rerun()
 colors=['#440154','#3b528b','#21918c','#5ec962','#fde725']
 st.markdown(f'<div style="height:12px;background:linear-gradient(to right,{",".join(colors)});border-radius:4px"></div><div style="display:flex;justify-content:space-between;font-size:13px"><span>0 {map_unit}</span><span>{vmax/2:.1f} {map_unit}</span><span>{vmax:.1f} {map_unit}</span></div>',unsafe_allow_html=True)
-st.caption(f'{n} × {n} forecast samples; bilinear interpolation for display, not native model resolution. Tap map to update graphs. Map © OpenStreetMap contributors.')
+st.caption(f'{n} × {n} forecast samples; bilinear interpolation for display, not native model resolution. Unlock scroll mode to tap map and update graphs. Map © OpenStreetMap contributors.')
 if st.button('Reset graph location'):
     st.session_state.graph_point=(lat,lon)
     st.rerun()
@@ -146,14 +159,39 @@ def chart(title, series, unit, zero=False, field=None, scale=1, offset=0):
         times=df.time; vals=values
         if zero: times=pd.concat([pd.Series([start]),times],ignore_index=True); vals=np.r_[0,values]
         fig.add_trace(go.Scatter(x=times,y=vals,name=name,line=dict(color=color,dash=dash),hovertemplate='%{y:.2f} '+unit+'<extra>%{fullData.name}</extra>'))
-    fig.update_layout(height=270,margin=dict(l=10,r=10,t=10,b=10),yaxis_title=unit,xaxis_title='Time (UTC)',hovermode='x unified',legend=dict(orientation='h'))
-    st.subheader(title); st.plotly_chart(fig,use_container_width=True)
+    fig.update_layout(height=380,margin=dict(l=10,r=10,t=10,b=105),yaxis_title=unit,xaxis_title=None,hovermode='x unified',legend=dict(orientation='h',y=-0.28),dragmode=False if locked else 'zoom')
+    st.subheader(title); st.plotly_chart(fig,use_container_width=True,config={'staticPlot':locked,'scrollZoom':False,'displayModeBar':not locked})
+anchor('precipitation')
 chart('Cumulative precipitation',[('Precipitation',df.cumulative*pc,'#3182bd','solid')],pu,True,field="precipitation",scale=pc)
+anchor('temperature')
 chart('Temperature',[('Temperature',df.temperature,'#d97732','solid')],tu,field="temperature_2m",scale=1.8 if imperial else 1,offset=32 if imperial else 0)
+anchor('wind')
 chart('Wind speed and gusts',[('Sustained',df.wind_speed_10m*wc,'#168c81','solid'),('Gusts',df.wind_gusts_10m*wc,'#168c81','dash')],wu,field="wind_speed_10m",scale=wc)
+anchor('snow')
 if df.snowfall.notna().all():
-    chart('Cumulative snowfall',[('Snowfall',df.cumulative_snow*sc,'#579bc4','solid')],su,True,field="snowfall",scale=sc)
+    chart('Cumulative snowfall',[('Deterministic snowfall',df.cumulative_snow*sc,'#d97732','dash')],su,True,field="snowfall",scale=sc)
 else: st.info('Snowfall unavailable for selected model.')
+anchor('daily')
+st.subheader('Daily snowfall')
+st.caption('Successive 24-hour periods from forecast start (UTC), not calendar days. Error bars show the ensemble 10th–90th percentiles.')
+from ensemble import daily_snow
+labels=[f'Day {i+1}' for i in range(days)]
+fig=go.Figure()
+if 'snowfall' in ens:
+    q=daily_snow(ens['snowfall']['members'],days)*sc
+    fig.add_bar(x=labels,y=q[1],name='Ensemble median',marker_color='#3182bd',error_y=dict(type='data',symmetric=False,array=q[2]-q[1],arrayminus=q[1]-q[0],color='#173c62',thickness=1.5,width=4),customdata=np.column_stack([q[0],q[2]]),hovertemplate='%{x}: %{y:.1f} '+su+'<br>10–90%: %{customdata[0]:.1f}–%{customdata[1]:.1f}<extra></extra>')
+if df.snowfall.notna().all():
+    totals=df.snowfall.to_numpy().reshape(days,24).sum(axis=1)*sc
+    if 'snowfall' in ens:
+        fig.add_scatter(x=labels,y=totals,mode='markers',name='Deterministic',marker=dict(color='#d97732',size=8,symbol='diamond'))
+    else:
+        fig.add_bar(x=labels,y=totals,name='Deterministic',marker_color='#d97732')
+if fig.data:
+    fig.update_layout(height=360,margin=dict(l=10,r=10,t=10,b=90),yaxis_title=su,legend=dict(orientation='h',y=-0.25),dragmode=False if locked else 'zoom',yaxis=dict(rangemode='tozero'))
+    st.plotly_chart(fig,use_container_width=True,config={'staticPlot':locked,'scrollZoom':False,'displayModeBar':not locked})
+    if 'snowfall' not in ens: st.caption('Enable ensemble uncertainty for error bars when snowfall members are available.')
+else: st.info('Daily snowfall unavailable.')
+anchor('freezing')
 if df.freezing_level_height.notna().any():
     chart('Freezing level',[('Freezing level',df.freezing_level_height*(3.28084 if imperial else 1),'#7955a3','solid')],'ft' if imperial else 'm',field='freezing_level_height',scale=3.28084 if imperial else 1)
 else: st.info('Freezing level unavailable for selected model.')

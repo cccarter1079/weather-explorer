@@ -9,3 +9,7 @@ Selectable total precipitation, rainfall (rain + showers), and snowfall layers; 
 
 ## v0.4
 Optional point-only ensemble forecasts (ECMWF IFS or NOAA GEFS). Enable uncertainty after loading the regular forecast. Bands use complete member trajectories over the selected window; accumulation precedes percentile calculation. Wind bands represent sustained wind only. Event probabilities are uncalibrated member fractions. Missing ensemble fields or failed requests leave deterministic graphs intact. Ensemble data are cached for one hour. API compatibility and browser behavior require deployment testing.
+
+
+## v0.4.1
+Scroll mode defaults to locked plots and map; unlock for interactions. Daily snowfall uses successive 24-hour UTC forecast windows, with member-wise totals and 10th/90th percentile error bars. No extra API calls. Browser testing pending.

@@ -28,3 +28,13 @@ def fetch(lat,lon,days,model,start,elevation=None):
     if elevation is not None: params['elevation']=elevation
     result=get_json('https://ensemble-api.open-meteo.com/v1/ensemble',params)
     return summarize(result['hourly'],start,days)
+
+
+def daily_snow(cumulative,days):
+    """Difference each member at 24-hour boundaries before taking quantiles."""
+    a=np.asarray(cumulative,dtype=float)
+    if a.ndim!=2 or a.shape[1]!=24*days or not np.isfinite(a).all():
+        raise ValueError('Incomplete daily snowfall trajectories')
+    endpoints=a[:,23::24]
+    totals=np.diff(np.column_stack([np.zeros(len(a)),endpoints]),axis=1)
+    return np.percentile(totals,[10,50,90],axis=0)
