@@ -13,3 +13,7 @@ Optional point-only ensemble forecasts (ECMWF IFS or NOAA GEFS). Enable uncertai
 
 ## v0.4.1
 Scroll mode defaults to locked plots and map; unlock for interactions. Daily snowfall uses successive 24-hour UTC forecast windows, with member-wise totals and 10th/90th percentile error bars. No extra API calls. Browser testing pending.
+
+
+## v0.4.2
+Four fixed-coordinate favorite buttons above search. Selecting a favorite bypasses geocoding, resets the graph point and map, and preserves forecast settings. Elevation override remains user-controlled.

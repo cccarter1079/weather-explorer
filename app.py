@@ -10,24 +10,44 @@ from streamlit_folium import st_folium
 
 st.set_page_config(page_title='Weather Explorer',page_icon='🌦️',layout='wide')
 st.title('Weather Explorer')
-st.caption('v0.4.1 · Open-Meteo · Global forecast dashboard')
+st.caption('v0.4.2 · Open-Meteo · Global forecast dashboard')
 @st.cache_data(ttl=86400)
 def search(q): return geocode(q)
 @st.cache_data(ttl=3600,show_spinner=False)
 def load(points,days,model,start,elevation=None,regional=False): return forecast(points,days,model,start,elevation,regional)
+FAVORITES = [
+    ('Niseko Annupuri summit', 42.87042, 140.66294),
+    ('Donner summit', 39.31745, -120.32957),
+    ('Northstar summit', 39.24111, -120.14017),
+    ('Heavenly summit', 38.92296, -119.89762),
+]
+def choose_favorite(name, lat, lon):
+    st.session_state.places = [dict(name=name, latitude=lat, longitude=lon)]
+    st.session_state.location_query = f'{lat:.5f}, {lon:.5f}'
+    st.session_state.pop('location_choice', None)
+    st.session_state.pop('region_key', None)
+    st.session_state.graph_point = (lat, lon)
+    st.session_state.last_click = None
+    st.session_state.map_revision = st.session_state.get('map_revision', 0) + 1
+st.subheader('Favorite locations')
+for i in range(0, len(FAVORITES), 2):
+    for col, (name, lat, lon) in zip(st.columns(2), FAVORITES[i:i+2]):
+        col.button(name, key=f'favorite_{i}_{name}', on_click=choose_favorite,
+                   args=(name, lat, lon), use_container_width=True)
 with st.form('search'):
-    query=st.text_input('Location or latitude, longitude','Niseko, Japan')
+    query=st.text_input('Location or latitude, longitude', 'Niseko, Japan', key='location_query')
     submitted=st.form_submit_button('Find location')
 if submitted or 'places' not in st.session_state:
     try:
         places=search(query.strip())
         if not places and ',' in query: places=search(query.split(',')[0].strip())
         st.session_state.places=places
+        st.session_state.pop('location_choice', None)
     except Exception as e: st.error(f'Location search failed: {e}'); st.stop()
 places=st.session_state.places
 if not places: st.warning('No locations found. Try coordinates or a shorter place name.'); st.stop()
 def label(p): return ', '.join(str(p[k]) for k in ['name','admin1','country'] if p.get(k))
-p=st.selectbox('Select location',places,format_func=label)
+p=st.selectbox('Select location',places,format_func=label,key='location_choice')
 a,b,c=st.columns(3)
 days=a.radio('Forecast duration',[1,3,7,14],index=2,horizontal=True)
 radius=b.select_slider('Map half-width (km)',[25,50,100,250,500],value=100)
@@ -95,7 +115,7 @@ if locked:
     components.html(html,height=420,scrolling=False)
     result=None
 else:
-    result=st_folium(m,height=420,use_container_width=True,key='map_'+str((key,basemap)),returned_objects=['last_clicked'])
+    result=st_folium(m,height=420,use_container_width=True,key='map_'+str((key,basemap,st.session_state.get('map_revision',0))),returned_objects=['last_clicked'])
 click=result.get('last_clicked') if result else None
 if click and click!=st.session_state.last_click:
     st.session_state.last_click=click
