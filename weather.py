@@ -36,7 +36,7 @@ def forecast(points, days, model='best_match', start=None, elevation=None, regio
         return [f for i in range(0,len(points),49) for f in forecast(points[i:i+49],days,model,start,elevation,regional)]
     start=pd.Timestamp.now(tz='UTC').floor('h') if start is None else pd.Timestamp(start)
     end=start+pd.Timedelta(hours=24*days)
-    params={'latitude':','.join(f'{p[0]:.5f}' for p in points),'longitude':','.join(f'{p[1]:.5f}' for p in points),'hourly':('precipitation,rain,showers,snowfall' if regional else FIELDS),'timezone':'GMT','forecast_days':min(16,days+1),'models':model,'wind_speed_unit':'kmh','temperature_unit':'celsius','precipitation_unit':'mm'}
+    params={'latitude':','.join(f'{p[0]:.5f}' for p in points),'longitude':','.join(f'{p[1]:.5f}' for p in points),'hourly':('precipitation,rain,showers,snowfall,temperature_2m' if regional else FIELDS),'timezone':'GMT','forecast_days':min(16,days+1),'models':model,'wind_speed_unit':'kmh','temperature_unit':'celsius','precipitation_unit':'mm'}
     if elevation is not None: params['elevation']=elevation
     result=get_json('https://api.open-meteo.com/v1/forecast',params)
     if isinstance(result,dict): result=[result]

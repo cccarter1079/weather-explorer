@@ -4,13 +4,14 @@ import plotly.graph_objects as go
 import numpy as np
 from weather import geocode, grid, forecast
 from heatmap import raster
+from snow import adjust_snow
 from ensemble import fetch as fetch_ensemble, MODELS as ENSEMBLE_MODELS
 import folium
 from streamlit_folium import st_folium
 
 st.set_page_config(page_title='Weather Explorer',page_icon='🌦️',layout='wide')
 st.title('Weather Explorer')
-st.caption('v0.4.2 · Open-Meteo · Global forecast dashboard')
+st.caption('v0.4.3 · Open-Meteo · Global forecast dashboard')
 @st.cache_data(ttl=86400)
 def search(q): return geocode(q)
 @st.cache_data(ttl=3600,show_spinner=False)
@@ -51,8 +52,11 @@ p=st.selectbox('Select location',places,format_func=label,key='location_choice')
 a,b,c=st.columns(3)
 days=a.radio('Forecast duration',[1,3,7,14],index=2,horizontal=True)
 radius=b.select_slider('Map half-width (km)',[25,50,100,250,500],value=100)
-units=c.radio('Units',['Metric','Imperial'],horizontal=True)
+units=c.radio('Units',['Metric','Imperial'],index=1,horizontal=True)
 model=st.selectbox('Forecast model',['best_match','ecmwf_ifs025','gfs_seamless'],format_func=lambda x:{'best_match':'Automatic (provider selection)','ecmwf_ifs025':'ECMWF IFS','gfs_seamless':'GFS'}[x])
+snow_method=st.selectbox('Snowfall estimation',['Automatic (temperature-based)','Provider default (7:1)','Custom ratio'])
+ratio=None if snow_method.startswith('Automatic') else (7 if snow_method.startswith('Provider') else st.slider('Snow-to-liquid ratio (to 1)',5,30,15))
+st.caption('Automatic uses a heuristic 5–20:1 ratio based on hourly surface temperature; not a calibrated snow-density forecast. All methods preserve provider precipitation phase.')
 lat,lon=p['latitude'],p['longitude']
 key=(lat,lon,radius,days,model)
 if st.session_state.get('region_key') != key:
@@ -90,7 +94,10 @@ su='in' if imperial else 'cm'
 map_unit=su if layer=='Snowfall' else pu
 field={'Total precipitation':'precipitation','Rainfall':'rain_total','Snowfall':'snowfall'}[layer]
 scale=sc if layer=='Snowfall' else pc
-totals=np.array([f[field].sum(min_count=len(f))*scale for f in frames]).reshape(n,n)
+if layer=='Snowfall':
+    totals=np.array([np.sum(adjust_snow(f.snowfall,f.temperature_2m,ratio))*scale for f in frames]).reshape(n,n)
+else:
+    totals=np.array([f[field].sum(min_count=len(f))*scale for f in frames]).reshape(n,n)
 if not np.isfinite(totals).all():
     st.warning(f'{layer} unavailable for this model; showing total precipitation instead.')
     totals=np.array([f.cumulative.iloc[-1]*pc for f in frames]).reshape(n,n)
@@ -136,6 +143,8 @@ try:
     with st.spinner('Retrieving selected point forecast…'):
         df=load(((glat,glon),),days,model,start.isoformat(),elev)[0].copy()
 except Exception as e: st.error(f'Point forecast unavailable: {e}'); st.stop()
+df['snowfall']=adjust_snow(df.snowfall,df.temperature_2m,ratio)
+df['cumulative_snow']=df.snowfall.cumsum(skipna=False)
 df['temperature']=df.temperature_2m*1.8+32 if imperial else df.temperature_2m
 m1,m2,m3=st.columns(3)
 m1.metric('Total precipitation',f'{df.cumulative.iloc[-1]*pc:.1f} {pu}')
@@ -156,6 +165,8 @@ if show_ens:
         try:
             with st.spinner('Retrieving point ensemble…'):
                 ens=load_ensemble(*ek)
+                from ensemble import adjusted_summary
+                ens=adjusted_summary(ens,ratio)
             st.session_state.pop('ensemble_failed',None)
             if not ens: st.info('No complete ensemble series available for this forecast window.')
         except Exception:
@@ -225,6 +236,6 @@ if ens:
         hits=int((v>cutoff).sum())
         st.write(f'{label} above {cutoff:g} {unit}: **{hits/len(v):.0%}** ({hits}/{len(v)} members)')
     st.caption('Probabilities are raw ensemble member fractions, not calibrated probabilities.')
-st.caption('Snowfall is provider-estimated fresh snow depth, not settled snowpack. Freezing level is atmospheric height above sea level, not snow line.')
+st.caption('Snowfall is estimated fresh snow depth, not settled snowpack. Ensemble intervals exclude additional snow-density uncertainty. Freezing level is atmospheric height above sea level, not snow line.')
 st.caption(f'Forecast window: {start:%Y-%m-%d %H:%M} UTC to {start+pd.Timedelta(days=days):%Y-%m-%d %H:%M} UTC. Provider model initialization time is not exposed here. Precipitation is liquid equivalent; wind at 10 m, temperature at 2 m. Not a substitute for official warnings.')
 st.markdown('Weather data: [Open-Meteo](https://open-meteo.com/)')
